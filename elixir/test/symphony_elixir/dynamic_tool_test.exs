@@ -3,9 +3,12 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
   alias SymphonyElixir.Codex.DynamicTool
 
-  test "tool_specs advertises the linear_graphql input contract" do
-    assert [
-             %{
+  test "tool_specs advertises the linear_graphql and github_graphql input contract" do
+    tool_specs = DynamicTool.tool_specs()
+    assert Enum.map(tool_specs, & &1["name"]) == ["linear_graphql", "github_graphql"]
+
+    for service <- ["Linear", "GitHub"] do
+      assert %{
                "description" => description,
                "inputSchema" => %{
                  "properties" => %{
@@ -14,12 +17,11 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
                  },
                  "required" => ["query"],
                  "type" => "object"
-               },
-               "name" => "linear_graphql"
-             }
-           ] = DynamicTool.tool_specs()
+               }
+             } = Enum.find(tool_specs, &String.contains?(&1["description"], service))
 
-    assert description =~ "Linear"
+      assert description =~ service
+    end
   end
 
   test "unsupported tools return a failure payload with the supported tool list" do
@@ -30,7 +32,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert Jason.decode!(response["output"]) == %{
              "error" => %{
                "message" => ~s(Unsupported dynamic tool: "not_a_real_tool".),
-               "supportedTools" => ["linear_graphql"]
+               "supportedTools" => ["linear_graphql", "github_graphql"]
              }
            }
 
@@ -306,5 +308,164 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     assert response["success"] == true
     assert response["output"] == ":ok"
+  end
+
+  test "github_graphql uses the same response contract and injected client support" do
+    test_pid = self()
+
+    response =
+      DynamicTool.execute(
+        "github_graphql",
+        %{
+          "query" => "query Viewer { viewer { login } }",
+          "variables" => %{"owner" => "openai"}
+        },
+        github_client: fn query, variables, opts ->
+          send(test_pid, {:github_client_called, query, variables, opts})
+          {:ok, %{"data" => %{"viewer" => %{"login" => "octocat"}}}}
+        end
+      )
+
+    assert_received {:github_client_called, "query Viewer { viewer { login } }", %{"owner" => "openai"}, []}
+    assert response["success"] == true
+    assert Jason.decode!(response["output"]) == %{"data" => %{"viewer" => %{"login" => "octocat"}}}
+    assert response["contentItems"] == [%{"type" => "inputText", "text" => response["output"]}]
+  end
+
+  test "github_graphql accepts raw query strings and preserves GraphQL errors" do
+    response =
+      DynamicTool.execute(
+        "github_graphql",
+        " query Viewer { viewer { login } } ",
+        github_client: fn query, variables, opts ->
+          send(self(), {:github_client_called, query, variables, opts})
+          {:ok, %{"errors" => [%{"message" => "Field does not exist"}], "data" => nil}}
+        end
+      )
+
+    assert_received {:github_client_called, "query Viewer { viewer { login } }", %{}, []}
+    assert response["success"] == false
+
+    assert Jason.decode!(response["output"]) == %{
+             "data" => nil,
+             "errors" => [%{"message" => "Field does not exist"}]
+           }
+  end
+
+  test "github_graphql validates inputs before calling GitHub" do
+    missing_query =
+      DynamicTool.execute(
+        "github_graphql",
+        %{"variables" => %{}},
+        github_client: fn _query, _variables, _opts ->
+          flunk("github client should not be called when the query is missing")
+        end
+      )
+
+    assert missing_query["success"] == false
+
+    assert Jason.decode!(missing_query["output"]) == %{
+             "error" => %{
+               "message" => "`github_graphql` requires a non-empty `query` string."
+             }
+           }
+
+    invalid_variables =
+      DynamicTool.execute(
+        "github_graphql",
+        %{"query" => "query Viewer { viewer { login } }", "variables" => []},
+        github_client: fn _query, _variables, _opts ->
+          flunk("github client should not be called when variables are invalid")
+        end
+      )
+
+    assert invalid_variables["success"] == false
+
+    assert Jason.decode!(invalid_variables["output"]) == %{
+             "error" => %{
+               "message" => "`github_graphql.variables` must be a JSON object when provided."
+             }
+           }
+
+    invalid_arguments =
+      DynamicTool.execute(
+        "github_graphql",
+        [:not, :valid],
+        github_client: fn _query, _variables, _opts ->
+          flunk("github client should not be called when arguments are invalid")
+        end
+      )
+
+    assert invalid_arguments["success"] == false
+
+    assert Jason.decode!(invalid_arguments["output"]) == %{
+             "error" => %{
+               "message" => "`github_graphql` expects either a GraphQL query string or an object with `query` and optional `variables`."
+             }
+           }
+  end
+
+  test "github_graphql formats missing auth and transport failures distinctly" do
+    missing_token =
+      DynamicTool.execute(
+        "github_graphql",
+        %{"query" => "query Viewer { viewer { login } }"},
+        github_client: fn _query, _variables, _opts -> {:error, :missing_github_api_token} end
+      )
+
+    assert Jason.decode!(missing_token["output"]) == %{
+             "error" => %{
+               "message" => "Symphony is missing GitHub auth. Export `GH_TOKEN` or configure a GitHub Projects tracker with `tracker.api_key` before using `github_graphql`."
+             }
+           }
+
+    status_error =
+      DynamicTool.execute(
+        "github_graphql",
+        %{"query" => "query Viewer { viewer { login } }"},
+        github_client: fn _query, _variables, _opts -> {:error, {:github_api_status, 401}} end
+      )
+
+    assert Jason.decode!(status_error["output"]) == %{
+             "error" => %{
+               "message" => "GitHub GraphQL request failed with HTTP 401.",
+               "status" => 401
+             }
+           }
+
+    request_error =
+      DynamicTool.execute(
+        "github_graphql",
+        %{"query" => "query Viewer { viewer { login } }"},
+        github_client: fn _query, _variables, _opts -> {:error, {:github_api_request, :timeout}} end
+      )
+
+    assert Jason.decode!(request_error["output"]) == %{
+             "error" => %{
+               "message" => "GitHub GraphQL request failed before receiving a successful response.",
+               "reason" => ":timeout"
+             }
+           }
+  end
+
+  test "github_graphql default client reports missing GitHub auth without wrapping it as transport failure" do
+    previous_github_token = System.get_env("GH_TOKEN")
+
+    on_exit(fn -> restore_env("GH_TOKEN", previous_github_token) end)
+    System.delete_env("GH_TOKEN")
+
+    response =
+      DynamicTool.execute(
+        "github_graphql",
+        %{"query" => "query Viewer { viewer { login } }"}
+      )
+
+    assert response["success"] == false
+
+    assert Jason.decode!(response["output"]) == %{
+             "error" => %{
+               "message" => "Symphony is missing GitHub auth. Export `GH_TOKEN` or configure a GitHub Projects tracker with `tracker.api_key` before using `github_graphql`."
+             }
+           }
   end
 end

@@ -5,6 +5,8 @@ defmodule SymphonyElixir.ExtensionsTest do
   import Phoenix.LiveViewTest
 
   alias SymphonyElixir.Linear.Adapter
+  alias SymphonyElixir.Linear.Issue, as: LinearIssue
+  alias SymphonyElixir.Tracker.Issue
   alias SymphonyElixir.Tracker.Memory
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -203,6 +205,25 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear")
     assert SymphonyElixir.Tracker.adapter() == Adapter
+  end
+
+  test "memory tracker accepts legacy Linear issue structs" do
+    legacy_issue = %LinearIssue{id: "legacy-1", identifier: "LEG-1", state: "Ready"}
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [legacy_issue])
+    write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "memory")
+
+    assert {:ok, [issue]} = SymphonyElixir.Tracker.fetch_candidate_issues()
+    assert %Issue{} = issue
+    assert issue.id == "legacy-1"
+    assert issue.identifier == "LEG-1"
+    assert issue.state == "Ready"
+  end
+
+  test "tracker rejects unsupported kinds through config validation before polling" do
+    write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "unsupported")
+
+    assert {:error, {:unsupported_tracker_kind, "unsupported"}} =
+             SymphonyElixir.Tracker.fetch_candidate_issues()
   end
 
   test "linear adapter delegates reads and validates mutation responses" do

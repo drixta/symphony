@@ -5,7 +5,8 @@ defmodule SymphonyElixir.Tracker.Memory do
 
   @behaviour SymphonyElixir.Tracker
 
-  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.Linear.Issue, as: LinearIssue
+  alias SymphonyElixir.Tracker.Issue
 
   @spec fetch_candidate_issues() :: {:ok, [Issue.t()]} | {:error, term()}
   def fetch_candidate_issues do
@@ -52,8 +53,20 @@ defmodule SymphonyElixir.Tracker.Memory do
   end
 
   defp issue_entries do
-    Enum.filter(configured_issues(), &match?(%Issue{}, &1))
+    configured_issues()
+    |> Enum.map(&normalize_issue_entry/1)
+    |> Enum.reject(&is_nil/1)
   end
+
+  defp normalize_issue_entry(%Issue{} = issue), do: issue
+
+  defp normalize_issue_entry(%LinearIssue{} = issue) do
+    issue
+    |> Map.from_struct()
+    |> then(&struct(Issue, &1))
+  end
+
+  defp normalize_issue_entry(_entry), do: nil
 
   defp send_event(message) do
     case Application.get_env(:symphony_elixir, :memory_tracker_recipient) do

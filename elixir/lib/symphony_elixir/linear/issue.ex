@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.Linear.Issue do
   @moduledoc """
-  Normalized Linear issue representation used by the orchestrator.
+  Compatibility struct for older callers.
+
+  Runtime code should use `SymphonyElixir.Tracker.Issue`.
   """
 
   defstruct [
@@ -30,6 +32,7 @@ defmodule SymphonyElixir.Linear.Issue do
           branch_name: String.t() | nil,
           url: String.t() | nil,
           assignee_id: String.t() | nil,
+          blocked_by: [map()],
           labels: [String.t()],
           assigned_to_worker: boolean(),
           created_at: DateTime.t() | nil,

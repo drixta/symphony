@@ -119,19 +119,63 @@ defmodule SymphonyElixir.Config do
       is_nil(settings.tracker.kind) ->
         {:error, :missing_tracker_kind}
 
-      settings.tracker.kind not in ["linear", "memory"] ->
+      settings.tracker.kind not in ["linear", "memory", "github_projects"] ->
         {:error, {:unsupported_tracker_kind, settings.tracker.kind}}
 
-      settings.tracker.kind == "linear" and not is_binary(settings.tracker.api_key) ->
+      true ->
+        validate_tracker_semantics(settings.tracker)
+    end
+  end
+
+  defp validate_tracker_semantics(%{kind: "linear"} = tracker) do
+    cond do
+      not is_binary(tracker.api_key) ->
         {:error, :missing_linear_api_token}
 
-      settings.tracker.kind == "linear" and not is_binary(settings.tracker.project_slug) ->
+      not is_binary(tracker.project_slug) ->
         {:error, :missing_linear_project_slug}
 
       true ->
         :ok
     end
   end
+
+  defp validate_tracker_semantics(%{kind: "github_projects"} = tracker) do
+    cond do
+      not is_binary(tracker.api_key) ->
+        {:error, :missing_github_api_token}
+
+      blank?(tracker.owner) ->
+        {:error, :missing_github_project_owner}
+
+      tracker.owner_type not in ["user", "organization"] ->
+        {:error, {:invalid_github_project_owner_type, tracker.owner_type}}
+
+      not positive_integer?(tracker.project_number) ->
+        {:error, :missing_github_project_number}
+
+      not valid_repository?(tracker.repository) ->
+        {:error, :invalid_github_project_repository}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_tracker_semantics(_tracker), do: :ok
+
+  defp blank?(value), do: not is_binary(value) or String.trim(value) == ""
+
+  defp positive_integer?(value), do: is_integer(value) and value > 0
+
+  defp valid_repository?(value) when is_binary(value) do
+    case String.split(value, "/") do
+      [owner, name] -> owner != "" and name != ""
+      _ -> false
+    end
+  end
+
+  defp valid_repository?(_value), do: false
 
   defp format_config_error(reason) do
     case reason do
